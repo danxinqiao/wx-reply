@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { loadConfig } from './config';
 import { errorMessage } from './http';
-import { pushTaskCreated, type TaskMessage } from './supabase';
+import { pushWXInfo, type TaskMessage } from './supabase';
 import type { Env } from './types';
 
 // 提醒延时由 Flagship 的 dsh_countdown 控制，单位：秒，必须小于 18000（5h）。
@@ -56,7 +56,7 @@ export class TaskScheduler extends DurableObject<Env> {
     try {
       const env = await loadConfig(this.env, CONFIG_FALLBACKS);
       const message = buildReminderMessage(task.countdown);
-      await pushTaskCreated(env, task.openid, message);
+      await pushWXInfo(env, task.openid, message);
       console.log('[scheduler] reminder pushed', { openid: task.openid, message });
     } catch (error) {
       console.error('[scheduler] reminder push failed', errorMessage(error));

@@ -1,7 +1,7 @@
 import { errorMessage } from './http';
 import { dispatchWorkflow } from './github';
 import { readCountdownSeconds } from './scheduler';
-import { pushTaskCreated } from './supabase';
+import { pushWXInfo } from './supabase';
 import { getKey, setKey, OPENID_KEY, TASK_KEY } from './upstash';
 import type { Env, TaskSchedulerStub } from './types';
 
@@ -62,7 +62,7 @@ async function run202(
   }
 
   ctx.waitUntil(
-    pushTaskCreated(
+    pushWXInfo(
       env,
       openid,
       { title: '创建已完成', content: 'dsh创建完成，回复203查看链接' },

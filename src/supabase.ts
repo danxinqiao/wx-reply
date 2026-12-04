@@ -7,7 +7,7 @@ export interface TaskMessage {
   content: string;
 }
 
-export async function pushTaskCreated(env: Env, openid: string, message: TaskMessage): Promise<void> {
+export async function pushWXInfo(env: Env, openid: string, message: TaskMessage): Promise<void> {
   const base = env.WX_PUSH_URL.replace(/\/+$/, '');
   const response = await fetchWithTimeout(
     `${base}/task-created`,

@@ -7,8 +7,11 @@ import {
   signNow,
   signedHeaders,
   verifySignature as verifyRequestSignature,
+  type VerifyResult,
 } from './sign';
+import { pushWXInfo } from './supabase';
 import type { Env, IncomingMessage, TaskSchedulerStub } from './types';
+import { getKey, OPENID_KEY } from './upstash';
 import { buildTextReply, parseMessage, verifySignature } from './wechat';
 
 export { TaskScheduler };
@@ -30,71 +33,164 @@ const CONFIG_FALLBACKS = {
 };
 
 export default {
-  async fetch(request: Request, rawEnv: Env, ctx: ExecutionContext): Promise<Response> {
-    const env = await loadConfig(rawEnv, CONFIG_FALLBACKS);
-    const url = new URL(request.url);
+  fetch: handleRequest,
+} satisfies ExportedHandler<Env>;
 
-    if (url.pathname === '/sign') {
-      if (!isSignAuthorized(request, env.CRON_SECRET)) {
-        return json({ error: 'unauthorized' }, 401);
-      }
-      return json(signNow(env.CRON_SECRET));
-    }
+async function handleRequest(
+  request: Request,
+  rawEnv: Env,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const env = await loadConfig(rawEnv, CONFIG_FALLBACKS);
+  const url = new URL(request.url);
 
-    if (url.pathname === '/verify') {
-      if (!env.CRON_SECRET) {
-        return json({ valid: false, reason: 'not_configured' }, 500);
-      }
-      if (!isSignAuthorized(request, env.CRON_SECRET)) {
-        return json({ error: 'unauthorized' }, 401);
-      }
-      const pair = await readSignaturePair(request, url);
-      return json(verifyRequestSignature(pair.timestamp, pair.signature, env.CRON_SECRET));
-    }
-
-    if (url.pathname !== '/wx' && url.pathname !== '/alarm-status') {
+  switch (url.pathname) {
+    case '/sign':
+      return handleSign(request, env);
+    case '/verify':
+      return handleVerify(request, url, env);
+    case '/wx':
+    case '/alarm-status':
+      return handleSignedRequest(request, url, env, ctx);
+    case '/wx-push':
+      // 接收其他 Worker 的消息并推送到微信
+      return handleWxPush(request, url, env);
+    default:
       return json({ error: 'not found' }, 404);
-    }
+  }
+}
 
-    const signature = url.searchParams.get('signature');
-    const timestamp = url.searchParams.get('timestamp');
-    const nonce = url.searchParams.get('nonce');
+function handleSign(request: Request, env: Env): Response {
+  if (!isSignAuthorized(request, env.CRON_SECRET)) {
+    return json({ error: 'unauthorized' }, 401);
+  }
+  return json(signNow(env.CRON_SECRET));
+}
 
-    if (!(await verifySignature(env.WECHAT_TOKEN, signature, timestamp, nonce))) {
-      return json({ error: 'signature mismatch' }, 403);
-    }
+async function handleVerify(request: Request, url: URL, env: Env): Promise<Response> {
+  const check = await checkSignedRequest(request, url, env);
+  return check.response ?? json(check.result);
+}
 
-    if (request.method === 'GET') {
-      if (url.pathname === '/alarm-status') {
-        const stub = env.TASK_SCHEDULER.get(
-          env.TASK_SCHEDULER.idFromName('dsh-task'),
-        ) as unknown as TaskSchedulerStub;
-        const info = await stub.getAlarmInfo();
-        return json({ ...info, now: Date.now() });
-      }
-      const echostr = url.searchParams.get('echostr');
-      if (!echostr) return json({ error: 'missing echostr' }, 403);
-      return text(echostr);
-    }
+interface SignedCheck {
+  response: Response | null;
+  result: VerifyResult;
+}
 
-    if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+async function checkSignedRequest(
+  request: Request,
+  url: URL,
+  env: Env,
+  body?: Record<string, unknown>,
+): Promise<SignedCheck> {
+  if (!env.CRON_SECRET) {
+    return {
+      response: json({ valid: false, reason: 'not_configured' }, 500),
+      result: { valid: false },
+    };
+  }
+  if (!isSignAuthorized(request, env.CRON_SECRET)) {
+    return { response: json({ error: 'unauthorized' }, 401), result: { valid: false } };
+  }
+  const pair = await readSignaturePair(request, url, body);
+  return {
+    response: null,
+    result: verifyRequestSignature(pair.timestamp, pair.signature, env.CRON_SECRET),
+  };
+}
 
-    const message = parseMessage(await request.text());
+async function handleWxPush(request: Request, url: URL, env: Env): Promise<Response> {
+  if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
 
-    if (message.msgType === 'event') {
-      if (message.event === 'subscribe') {
-        await forward(env, { type: 'subscribe', openid: message.fromUser }).catch((error) => {
-          console.error('[wx] subscribe forward failed', errorMessage(error));
-        });
-      }
-      return text('success');
-    }
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return json({ error: 'invalid body' }, 400);
+  }
 
-    if (message.msgType !== 'text') return text('success');
+  const check = await checkSignedRequest(request, url, env, body);
+  if (check.response) return check.response;
+  if (!check.result.valid) {
+    return json({ error: 'invalid signature', reason: check.result.reason }, 403);
+  }
 
-    const route = classify(message.content);
+  const title = body.title;
+  const content = body.content;
+  if (
+    typeof title !== 'string' || !title.trim() ||
+    typeof content !== 'string' || !content.trim()
+  ) {
+    return json({ error: 'title and content are required' }, 400);
+  }
 
-    if (route.kind === 'pages') {
+  try {
+    const openid = await getKey(env, OPENID_KEY);
+    if (!openid) return json({ error: 'no push target' }, 500);
+    await pushWXInfo(env, openid.trim(), { title, content });
+    return json({ ok: true });
+  } catch (error) {
+    console.error('[wx-push] push failed', errorMessage(error));
+    return json({ error: 'push failed' }, 500);
+  }
+}
+
+async function handleSignedRequest(
+  request: Request,
+  url: URL,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const signature = url.searchParams.get('signature');
+  const timestamp = url.searchParams.get('timestamp');
+  const nonce = url.searchParams.get('nonce');
+
+  if (!(await verifySignature(env.WECHAT_TOKEN, signature, timestamp, nonce))) {
+    return json({ error: 'signature mismatch' }, 403);
+  }
+
+  if (request.method === 'GET') return handleGet(url, env);
+  if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+  return handlePost(request, env, ctx);
+}
+
+async function handleGet(url: URL, env: Env): Promise<Response> {
+  if (url.pathname === '/alarm-status') {
+    const stub = env.TASK_SCHEDULER.get(
+      env.TASK_SCHEDULER.idFromName('dsh-task'),
+    ) as unknown as TaskSchedulerStub;
+    const info = await stub.getAlarmInfo();
+    return json({ ...info, now: Date.now() });
+  }
+  const echostr = url.searchParams.get('echostr');
+  if (!echostr) return json({ error: 'missing echostr' }, 403);
+  return text(echostr);
+}
+
+async function handlePost(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const message = parseMessage(await request.text());
+  if (message.msgType === 'event') return handleEvent(message, env);
+  if (message.msgType !== 'text') return text('success');
+  return handleText(message, env, ctx);
+}
+
+async function handleEvent(message: IncomingMessage, env: Env): Promise<Response> {
+  if (message.event === 'subscribe') {
+    await forward(env, { type: 'subscribe', openid: message.fromUser }).catch((error) => {
+      console.error('[wx] subscribe forward failed', errorMessage(error));
+    });
+  }
+  return text('success');
+}
+
+async function handleText(
+  message: IncomingMessage,
+  env: Env,
+  ctx: ExecutionContext,
+): Promise<Response> {
+  const route = classify(message.content);
+  switch (route.kind) {
+    case 'pages':
       try {
         const data = await forward(env, {
           type: 'text',
@@ -106,9 +202,7 @@ export default {
         console.error('[wx] pages forward failed', errorMessage(error));
         return text('success');
       }
-    }
-
-    if (route.kind === 'local20') {
+    case 'local20': {
       const reply = await handle20({
         env,
         fromUser: message.fromUser,
@@ -117,8 +211,7 @@ export default {
       });
       return xml(buildTextReply(message.fromUser, message.toUser, reply));
     }
-
-    if (route.kind === 'reserved30') {
+    case 'reserved30':
       if (!env.RESERVED_30_URL) {
         return xml(buildTextReply(message.fromUser, message.toUser, '该指令暂未开放'));
       }
@@ -133,11 +226,10 @@ export default {
         console.error('[wx] reserved30 forward failed', errorMessage(error));
         return text('success');
       }
-    }
-
-    return xml(buildTextReply(message.fromUser, message.toUser, HINT));
-  },
-} satisfies ExportedHandler<Env>;
+    default:
+      return xml(buildTextReply(message.fromUser, message.toUser, HINT));
+  }
+}
 
 interface ForwardReply {
   reply?: string | null;
@@ -179,14 +271,15 @@ function isSignAuthorized(request: Request, secret: string): boolean {
 async function readSignaturePair(
   request: Request,
   url: URL,
+  body?: Record<string, unknown>,
 ): Promise<{ timestamp: string; signature: string }> {
   let timestamp = url.searchParams.get('timestamp') ?? '';
   let signature = url.searchParams.get('signature') ?? '';
   if ((!timestamp || !signature) && request.method !== 'GET') {
     try {
-      const body = (await request.json()) as { timestamp?: unknown; signature?: unknown };
-      if (!timestamp && typeof body.timestamp === 'string') timestamp = body.timestamp;
-      if (!signature && typeof body.signature === 'string') signature = body.signature;
+      const payload = body ?? (await request.json() as Record<string, unknown>);
+      if (!timestamp && typeof payload.timestamp === 'string') timestamp = payload.timestamp;
+      if (!signature && typeof payload.signature === 'string') signature = payload.signature;
     } catch {
       // ignore a malformed or empty body
     }
