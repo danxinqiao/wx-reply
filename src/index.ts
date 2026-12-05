@@ -4,6 +4,8 @@ import { DEFAULT_TIMEOUT_MS, errorMessage, fetchWithTimeout, json, text, xml } f
 import { classify } from './route';
 import { TaskScheduler } from './scheduler';
 import {
+  SIGNATURE_HEADER,
+  TIMESTAMP_HEADER,
   signNow,
   signedHeaders,
   verifySignature as verifyRequestSignature,
@@ -83,6 +85,7 @@ async function checkSignedRequest(
   url: URL,
   env: Env,
   body?: Record<string, unknown>,
+  requireCronToken = true,
 ): Promise<SignedCheck> {
   if (!env.CRON_SECRET) {
     return {
@@ -90,7 +93,7 @@ async function checkSignedRequest(
       result: { valid: false },
     };
   }
-  if (!isSignAuthorized(request, env.CRON_SECRET)) {
+  if (requireCronToken && !isSignAuthorized(request, env.CRON_SECRET)) {
     return { response: json({ error: 'unauthorized' }, 401), result: { valid: false } };
   }
   const pair = await readSignaturePair(request, url, body);
@@ -110,7 +113,9 @@ async function handleWxPush(request: Request, url: URL, env: Env): Promise<Respo
     return json({ error: 'invalid body' }, 400);
   }
 
-  const check = await checkSignedRequest(request, url, env, body);
+  // /wx-push 只靠签名校验：签名 md5(timestamp + CRON_SECRET) 已证明持有密钥，
+  // 不要求调用方再明文传 CRON_SECRET。签名从 header 读取。
+  const check = await checkSignedRequest(request, url, env, body, false);
   if (check.response) return check.response;
   if (!check.result.valid) {
     return json({ error: 'invalid signature', reason: check.result.reason }, 403);
@@ -276,8 +281,12 @@ async function readSignaturePair(
   url: URL,
   body?: Record<string, unknown>,
 ): Promise<{ timestamp: string; signature: string }> {
-  let timestamp = url.searchParams.get('timestamp') ?? '';
-  let signature = url.searchParams.get('signature') ?? '';
+  // 优先读标准签名 header（hoody-create 的 pushWx 把签名放在 header），
+  // 再回退到 query / body（兼容 /sign、/verify 和 Pages 转发）。
+  let timestamp =
+    request.headers.get(TIMESTAMP_HEADER) ?? url.searchParams.get('timestamp') ?? '';
+  let signature =
+    request.headers.get(SIGNATURE_HEADER) ?? url.searchParams.get('signature') ?? '';
   if ((!timestamp || !signature) && request.method !== 'GET') {
     try {
       const payload = body ?? (await request.json() as Record<string, unknown>);
