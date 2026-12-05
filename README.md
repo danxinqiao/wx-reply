@@ -7,7 +7,7 @@
 | 前缀 | 处理 |
 |---|---|
 | `10xxx` | 转发 Pages `PAGES_WX_URL`（仅签名） |
-| `20xxx` | 本地执行（201 / 202 / 203） |
+| `20xxx` | 本地执行（201 / 202 / 203 / 211 唤醒机器） |
 | `30xxx` | 转发 `RESERVED_30_URL`（未配置回「该指令暂未开放」） |
 | 其他 | 回提示语 |
 
@@ -35,8 +35,11 @@
 | `201` | 触发 GitHub Actions workflow dispatch（`GITHUB_REPO` / `WORKFLOW_ID` / `GITHUB_REF`） | `已触发工作流 ✓` |
 | `202 <url>` | 把 URL 写入 Upstash `wx:harness:task`，随后后台调 Supabase `/task-created` 推送 | `已保存 ✓` |
 | `203` | 读取 Upstash `wx:harness:task` | URL / `暂无记录` |
+| `211` | 用 wx-reply 签名调用 hoody-create 的 `POST /instabox/resume` 唤醒机器（20 秒超时） | 成功不回复；失败回 `唤醒失败：...` |
 
 `202` 先写 Upstash 再后台推送；推送失败只记日志，不影响已返回的「已保存 ✓」。
+
+`211` 把 `HOODY_CREATE_URL`（根地址，如 `https://<worker>.workers.dev`）拼成 `{HOODY_CREATE_URL}/instabox/resume`；若配置值本身已以 `/instabox/resume` 结尾则直接复用，不重复拼。请求头带 `signedHeaders(CRON_SECRET)`，即 hoody-create 会交给 wx-reply `/verify` 校验的那对签名。唤醒成功后 hoody-create 已推送微信消息，所以本 Worker 返回 `success`（不回复）；失败才回文本错误。
 
 ## 文件
 
@@ -47,7 +50,7 @@ src/
 ├─ route.ts       10/20/30 前缀路由
 ├─ sign.ts        /sign 与 /verify：MD5 签名与时间窗校验
 ├─ md5.ts         纯 JS MD5（Workers 的 Web Crypto 不支持 MD5）
-├─ commands20.ts  20xxx：白名单 + 201/202/203
+├─ commands20.ts  20xxx：白名单 + 201/202/203/211（211 调 hoody-create 唤醒接口）
 ├─ github.ts      GitHub Actions dispatch
 ├─ upstash.ts     Upstash Redis REST 读写
 ├─ supabase.ts    调 wx-push /task-created
@@ -63,6 +66,7 @@ src/
 GITHUB_REPO = "owner/repo"
 WORKFLOW_ID = "deploy.yml"   # 或数字 ID
 GITHUB_REF  = "main"
+# HOODY_CREATE_URL 也走 Flagship：hoody-create 根地址，用于 211 唤醒
 ```
 
 以下用 secret 写入（不要提交）：
@@ -99,6 +103,7 @@ export WECHAT_TOKEN='你的 WECHAT_TOKEN'
 ./scripts/send.sh 101
 ./scripts/send.sh '202 https://example.com/task/1'
 ./scripts/send.sh 203
+./scripts/send.sh 211
 ```
 
 也可以直接用 `wrangler dev`，配合 `.dev.vars`（参考 `.dev.vars.example`）在本地起服务。

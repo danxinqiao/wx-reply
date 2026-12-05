@@ -4,3 +4,5 @@ CRON_SECRET=replace_me
 GITHUB_TOKEN_FLOW=replace_me
 UPSTASH_REDIS_REST_URL=https://example.upstash.io
 UPSTASH_REDIS_REST_TOKEN=replace_me
+# hoody-create 根地址，211 指令会请求 {HOODY_CREATE_URL}/instabox/resume
+HOODY_CREATE_URL=https://your-hoody-create.workers.dev

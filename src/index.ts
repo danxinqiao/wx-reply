@@ -16,13 +16,14 @@ import { buildTextReply, parseMessage, verifySignature } from './wechat';
 
 export { TaskScheduler };
 
-const HINT = '回复 101 看涨；102 看跌；103 看平；201 dsh';
+const HINT = '回复 101 看涨；102 看跌；103 看平；201 dsh；211 instabox';
 
 const CONFIG_FALLBACKS = {
   WECHAT_TOKEN: '',
   CRON_SECRET: '',
   PAGES_WX_URL: '',
   RESERVED_30_URL: '',
+  HOODY_CREATE_URL: '',
   GITHUB_TOKEN_FLOW: '',
   GITHUB_REPO: '',
   WORKFLOW_ID: '',
@@ -209,6 +210,8 @@ async function handleText(
         content: message.content,
         ctx,
       });
+      // null 表示成功且无需回复（211 唤醒成功时 hoody-create 已推送微信消息）。
+      if (reply === null) return text('success');
       return xml(buildTextReply(message.fromUser, message.toUser, reply));
     }
     case 'reserved30':

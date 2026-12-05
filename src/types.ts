@@ -5,6 +5,7 @@ export interface Env {
   CRON_SECRET: string;
   PAGES_WX_URL: string;
   RESERVED_30_URL?: string;
+  HOODY_CREATE_URL: string;
 
   GITHUB_TOKEN_FLOW: string;
   GITHUB_REPO: string;

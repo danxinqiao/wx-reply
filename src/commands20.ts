@@ -1,9 +1,12 @@
-import { errorMessage } from './http';
+import { errorMessage, fetchWithTimeout } from './http';
 import { dispatchWorkflow } from './github';
 import { readCountdownSeconds } from './scheduler';
+import { signedHeaders } from './sign';
 import { pushWXInfo } from './supabase';
 import { getKey, setKey, OPENID_KEY, TASK_KEY } from './upstash';
 import type { Env, TaskSchedulerStub } from './types';
+
+const RESUME_TIMEOUT_MS = 20_000;
 
 export interface Handler20Input {
   env: Env;
@@ -12,7 +15,8 @@ export interface Handler20Input {
   ctx: ExecutionContext;
 }
 
-export async function handle20(input: Handler20Input): Promise<string> {
+// 返回 null 表示成功且不回复（由调用方回 success）；字符串为要回复给用户的文本。
+export async function handle20(input: Handler20Input): Promise<string | null> {
   const { env, fromUser, content, ctx } = input;
 
   const admin = await getKey(env, OPENID_KEY).catch(() => null);
@@ -29,6 +33,8 @@ export async function handle20(input: Handler20Input): Promise<string> {
       return run202(env, admin.trim(), argument, ctx);
     case '203':
       return run203(env);
+    case '211':
+      return run211(env);
     default:
       return '未知指令';
   }
@@ -94,6 +100,41 @@ async function run203(env: Env): Promise<string> {
   } catch (error) {
     console.error('[20xxx] upstash get failed', errorMessage(error));
     return '读取失败';
+  }
+}
+
+async function run211(env: Env): Promise<string | null> {
+  const base = (env.HOODY_CREATE_URL || '').replace(/\/+$/, '');
+  if (!base) return '未配置 HOODY_CREATE_URL';
+
+  // 兼容两种配置：根地址（拼 /instabox/resume）或直接给出完整接口地址。
+  const target = base.endsWith('/instabox/resume') ? base : `${base}/instabox/resume`;
+
+  try {
+    const response = await fetchWithTimeout(
+      target,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...signedHeaders(env.CRON_SECRET),
+        },
+        body: '{}',
+      },
+      RESUME_TIMEOUT_MS,
+    );
+
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => '')).slice(0, 200);
+      console.error('[20xxx] 211 resume failed', response.status, detail);
+      return `唤醒失败：http ${response.status}${detail ? ` ${detail}` : ''}`;
+    }
+
+    // 成功：hoody-create 已经推送微信消息，这里不回复。
+    return null;
+  } catch (error) {
+    console.error('[20xxx] 211 resume error', errorMessage(error));
+    return `唤醒失败：${errorMessage(error)}`;
   }
 }
 
