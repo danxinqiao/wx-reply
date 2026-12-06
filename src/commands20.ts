@@ -1,3 +1,4 @@
+import { setInstaboxFlag } from './flagship';
 import { errorMessage, fetchWithTimeout } from './http';
 import { dispatchWorkflow } from './github';
 import { readCountdownSeconds } from './scheduler';
@@ -35,6 +36,10 @@ export async function handle20(input: Handler20Input): Promise<string | null> {
       return run203(env);
     case '211':
       return run211(env);
+    case '212':
+      return runFlagSwitch(env, true);
+    case '213':
+      return runFlagSwitch(env, false);
     default:
       return '未知指令';
   }
@@ -135,6 +140,16 @@ async function run211(env: Env): Promise<string | null> {
   } catch (error) {
     console.error('[20xxx] 211 resume error', errorMessage(error));
     return `唤醒失败：${errorMessage(error)}`;
+  }
+}
+
+async function runFlagSwitch(env: Env, on: boolean): Promise<string> {
+  try {
+    await setInstaboxFlag(env, on);
+    return `INSTABOX_ALLOW_ACC 已${on ? '开启' : '关闭'} ✓`;
+  } catch (error) {
+    console.error('[20xxx] flagship flag update failed', errorMessage(error));
+    return `修改失败：${errorMessage(error)}`;
   }
 }
 

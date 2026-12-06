@@ -3,6 +3,9 @@ main = "src/index.ts"
 compatibility_date = "2026-11-12"
 
 [vars]
+# Flagship app id（与 TEST_FLAGS.app_id 保持一致），212/213 通过 Flagship API 修改 flag 时使用
+FLAGSHIP_APP_ID = "6923e3f6-6566-4196-80c4-8715adcdb461"
+
 # 以下变量已迁到 Flagship，保留原配置仅作注释
 # 占位 CRON_SECRET = "" 
 # GITHUB_REF = "main"
@@ -16,6 +19,16 @@ compatibility_date = "2026-11-12"
 # 占位 WX_PUSH_TOKEN = ""（已废弃，统一使用 CRON_SECRET）
 # WX_PUSH_URL = "https://hpbnvpiosrzhgyxbrwpt.supabase.co/functions/v1/wx-push"
 # 占位 WECHAT_TOKEN = "" 
+
+[[secrets_store_secrets]]
+binding = "CF_FLAGSHIP_TEST_TOKEN"
+store_id = "dedc32a4f71e41568b4730abb2676097"
+secret_name = "CF_FLAGSHIP_TEST_TOKEN"
+
+[[secrets_store_secrets]]
+binding = "CF_ACCOUNT_ID"
+store_id = "dedc32a4f71e41568b4730abb2676097"
+secret_name = "ACCOUNT_ID"
 
 [[flagship]]
 binding = "TEST_FLAGS"

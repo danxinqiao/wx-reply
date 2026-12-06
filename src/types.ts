@@ -19,6 +19,12 @@ export interface Env {
 
   TEST_FLAGS?: FlagshipBinding;
 
+  // Flagship app id（wrangler.toml [vars]）
+  FLAGSHIP_APP_ID: string;
+  // Secrets Store 绑定：212/213 调用 Flagship API 所需的 token 与账号 id
+  CF_FLAGSHIP_TEST_TOKEN: SecretsStoreSecret;
+  CF_ACCOUNT_ID: SecretsStoreSecret;
+
   TASK_SCHEDULER: DurableObjectNamespace;
 }
 

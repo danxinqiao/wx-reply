@@ -18,7 +18,10 @@ import { buildTextReply, parseMessage, verifySignature } from './wechat';
 
 export { TaskScheduler };
 
-const HINT = '回复 101 看涨；102 看跌；103 看平；201 dsh；211 instabox';
+// 提示语拆成两条消息：主提示由本 Worker 被动回复，运维提示走已有的 10xx 转发链路，
+// 由 Pages 侧用客服接口在同一次请求里再发一条（共用同一个微信会话）。
+const HINT = '回复 101 看涨；102 看跌；103 看平。';
+const HINT_OPS = '201 dsh；instabox: 211 唤醒；212 开启；213 关闭';
 
 const CONFIG_FALLBACKS = {
   WECHAT_TOKEN: '',
@@ -235,6 +238,17 @@ async function handleText(
         return text('success');
       }
     default:
+      // 第二条提示走已有的 10xx 转发链路，由 Pages 侧用客服接口发出，
+      // 与下面的被动回复共用同一微信会话。用 waitUntil 保证响应返回后请求仍继续。
+      ctx.waitUntil(
+        forward(env, {
+          type: 'text',
+          openid: message.fromUser,
+          content: HINT_OPS,
+        }).catch((error) => {
+          console.error('[wx] hint ops forward failed', errorMessage(error));
+        }),
+      );
       return xml(buildTextReply(message.fromUser, message.toUser, HINT));
   }
 }
